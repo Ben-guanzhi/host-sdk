@@ -1,0 +1,93 @@
+# host-sdk
+
+L2 平台服务层 —— 所有产品宿主（L3 绑定 + L4 产品）共用的、产品无关的能力 SDK。
+模块路径 `github.com/Ben-guanzhi/host-sdk`，Go 1.26.0。
+
+依赖方向严格遵守工作区架构宪法：**host-sdk 只依赖 L1 内核 `dbcore` 的公开包**
+（`dbcore`、`dbcore/keyset`、`dbcore/sqltext` 等），不导入任何产品 `internal/` 路径，
+也不引入任何 UI / 渲染栈依赖。
+
+> ⚠️ 本仓库当前是**可编译的骨架（skeleton）**，不是完整实现。
+> 目标是把 TableProGo `internal/` 里的通用能力逐包提升上来，让产品先切到本 SDK，
+> 再逐包替换实现、保持测试全绿。所有尚未迁移的能力都返回 `ErrNotImplemented`，
+> 绝不会输出半检查的 SQL 或伪造的缓存结果。
+
+## go.mod 与本地开发
+
+`go.mod` 只声明 `require github.com/Ben-guanzhi/dbcore v0.18.4`，**没有 `replace`**
+（这是硬性架构规则：新克隆必须能 `go get` 构建）。本地编辑 dbcore 时，由父目录
+`go.work`（`D:\tools\db\go.work`，不在本仓内、不要修改）提供本地覆盖；lead 负责
+把本模块加入 workspace。单独构建本模块时用 `GOWORK=off`。
+
+## 包地图
+
+| 包 | 来源 | 状态 | 说明 |
+|---|---|---|---|
+| `session` | 新定义（对齐 `workspace-spec/proto/session.proto`） | SKELETON | 中立 `ConnectionSpec` / `Handle` / `Manager`，引擎仅暴露 `DatabaseKind` + 能力接口；连接池/事务实例仍归产品 |
+| `gridmodel` | 新定义（对齐 `proto/grid.proto`） | SKELETON | 结果列、行、文本游标、请求/响应形状；`dbcore.Value` ↔ Go value 的适配 |
+| `catalog` | TableProGo `internal/catalogmodel` | SKELETON | 表/列/索引/外键/触发器/约束/DDL 的中立形状；`FromKernel*` 适配器；读目录走 `dbcore.SQLDriver` |
+| `paging` | TableProGo `internal/paging` | **已实现（薄适配）** | `Keys`/`Where`/`PageCursors`/`Order`/`SeekableKeyType` 全部委托 `dbcore/keyset`，SDK 只做 `catalog.ColumnInfo` → `dbcore.ColumnInfo` 映射 |
+| `filters` | TableProGo `internal/filters` | **已实现（薄适配）** | `Where` 已提升：列匹配 + `dbcore/sqltext` 引号/字面量渲染 + 各方言 contains 转义；无引擎知识、无产品类型 |
+| `changes` | TableProGo `internal/changes` | **PARTIAL** | 中立结构与纯字面量助手（`ValueLiteral`/`ExactNumberLiteral` 等）已实现；`Build`/`BuildPlan`/`BuildUpdates` **NOT YET IMPLEMENTED** |
+| `pool` | TableProGo `internal/pool` | **PARTIAL** | LRU 缓存策略已实现（含 `Get`/`GetContext`/淘汰通知 `Sink`）；全局准入闸门与异步 drain 关闭 **NOT YET IMPLEMENTED** |
+| `catalogsnap` | TableProGo `internal/catalogsnap` | SKELETON | `Match`/`Limits`/`Source` 形状与 `SortMatches`；生成计数/TTL 缓存 `Rows`/`Walks`/`Invalidate` **NOT YET IMPLEMENTED** |
+
+`internal/sdkerror` 提供全局 `ErrNotImplemented` 哨兵，可用 `errors.Is` 判断。
+
+## 迁移顺序（来自 workspace-redesign 3.2）
+
+`pool → paging → filters → changes → catalogsnap → catalogmodel`
+
+理由（按被依赖关系排序）：
+
+1. **pool** —— 最底层、被所有需要跨库会话的宿主共享，且不依赖其他待提升包；
+2. **paging** —— 已经只依赖 `dbcore/keyset`，只需保留 `catalogmodel.ColumnInfo → dbcore.ColumnInfo` 的适配，可直接迁移；
+3. **filters** —— 依赖 `catalogmodel` 与 `changes` 的精确数字字面量，必须在二者形状就位后迁移；
+4. **changes** —— 依赖 `catalogmodel` 的列类型与 `dbcore/sqltext`，是写回链路的核心，单独成 PR 便于回滚；
+5. **catalogsnap** —— 依赖 `catalogmodel` 的形状与产品侧 `Source`（驱动/连接池），最后提升；
+6. **catalogmodel** —— 虽然被前面所有包引用，但它是纯数据结构、无逻辑，在 SDK 里以 `catalog` 包先行定义中立形状，最后让 TableProGo 切成本包类型别名（保持 JSON 标签不变）。
+
+每个包一个 PR，独立可回滚。TableProGo 侧的改造模式统一为：
+`require github.com/Ben-guanzhi/host-sdk vX.Y.Z` + 薄适配层（类型别名 / 函数转发），
+**保持现有全部测试通过**；不得改动内核私有路径导入。
+
+## 产品如何接入
+
+```go
+import (
+    "github.com/Ben-guanzhi/host-sdk/paging"
+    "github.com/Ben-guanzhi/host-sdk/catalog"
+)
+
+// 产品侧仍持有 catalog 数据；分页直接消费 SDK。
+keys := paging.Keys("postgres", myCatalogColumns, nil)
+where, args, err := paging.Where("postgres", keys, cursor, false)
+```
+
+步骤：
+
+1. 产品 `go.mod` 增加 `require github.com/Ben-guanzhi/host-sdk vX.Y.Z`；
+2. 原 `internal/paging` 等包改成 thin adapter：类型别名 + 转发到 SDK 同名函数；
+   JSON 标签与客户端协议保持不变；
+3.跑原产品的 `go test ./...`，全绿后再删除被替代的内部实现；
+4. 遇到 `ErrNotImplemented`：继续使用产品原实现，或在产品薄适配里直接调用
+   `dbcore/sqltext` 等公开包，等对应迁移 PR 落地后再删除该临时代码。
+
+## NOT YET IMPLEMENTED 清单
+
+- `session.Manager` 的具体实现（open/close、每库路由、事务注册）——产品侧仍持有；
+- `gridmodel.Render`（渲染属于 L3 宿主绑定，不属于 SDK）；
+- `catalog.ReadStructure`（目录 walk 需持有 `dbcore.SQLDriver` 会话）；
+- `filters.Where` 的 SQL 字面量/方言渲染；
+- `changes.Build` / `BuildPlan` / `BuildUpdates` 的语句生成；
+- `pool` 的全局准入闸门与 eviction 后的异步 drain 关闭（`EvictNow` 返回哨兵）；
+- `catalogsnap.Cache.Rows` / `Walks` / `Invalidate` 的生成计数与 TTL 缓存策略。
+
+## 验证
+
+```powershell
+GOWORK=off go build ./...
+GOWORK=off go test ./...
+```
+
+测试均为纯内存单测，不需要任何数据库。
