@@ -1,10 +1,7 @@
 package changes
 
 import (
-	"errors"
 	"testing"
-
-	"github.com/Ben-guanzhi/host-sdk/internal/sdkerror"
 )
 
 func TestExactNumberLiteralKeepsBigDigits(t *testing.T) {
@@ -46,12 +43,5 @@ func TestValueLiteralNumericEmptyMeansNull(t *testing.T) {
 	}
 	if want := "'o''brien'"; got != want {
 		t.Errorf("text literal = %q, want %q", got, want)
-	}
-}
-
-func TestBuildIsMarkedNotImplemented(t *testing.T) {
-	_, err := Build("postgres", "t", []string{"id"}, nil, nil, []RowChange{{}})
-	if !errors.Is(err, sdkerror.ErrNotImplemented) {
-		t.Fatalf("Build error = %v, want ErrNotImplemented", err)
 	}
 }

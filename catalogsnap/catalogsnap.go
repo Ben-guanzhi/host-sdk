@@ -5,17 +5,15 @@
 // generation counter: a statement that could have changed a catalog bumps the
 // generation, and until the next bump every keystroke is answered from memory.
 //
-// Migration status: SKELETON. The neutral surface (Match, Limits, Source) is
-// lifted faithfully. The generation/TTL/TTL-aware cache policy (Rows, Walks,
-// Invalidate) is NOT YET IMPLEMENTED and returns ErrNotImplemented; product
-// adapters currently keep their own cache until the migration PR lands.
+// Migration status: IMPLEMENTED. The cache policy (generation/TTL walk,
+// concurrent joins, limits) is in cache.go; reading the catalog stays behind
+// Source, which the product implements with its own driver and pool handling.
 package catalogsnap
 
 import (
+	"errors"
 	"sort"
 	"time"
-
-	"github.com/Ben-guanzhi/host-sdk/internal/sdkerror"
 )
 
 // Match is one catalog hit for the quick-open box: enough to address the object
@@ -62,33 +60,7 @@ func SortMatches(rows []Match) {
 	})
 }
 
-// Cache is one connection's object list, rebuilt when the generation moves.
-// Its zero value is NOT YET IMPLEMENTED: Rows returns ErrNotImplemented until
-// the walk/dedupe/generation policy is lifted from TableProGo internal.
-type Cache struct{}
-
-// Rows returns the cached list and whether it is usable.
-// NOT YET IMPLEMENTED.
-func (c *Cache) Rows(src Source, connID string, limits Limits) ([]Match, bool) {
-	return nil, false
-}
-
-// Walks reports how many times the catalog was actually read.
-// NOT YET IMPLEMENTED.
-func (c *Cache) Walks() int { return 0 }
-
-// Invalidate drops the cache, for a connection that was reconnected.
-// NOT YET IMPLEMENTED.
-func (c *Cache) Invalidate() {}
-
-// Snapshot is the error-returning form of Rows. It exists so callers can detect
-// the stub with errors.Is(err, ErrNotImplemented) instead of guessing from the
-// (nil, false) of Rows.
-// NOT YET IMPLEMENTED.
-func (c *Cache) Snapshot(src Source, connID string, limits Limits) ([]Match, error) {
-	return nil, sdkerror.ErrNotImplemented
-}
-
-// ErrNotImplemented is exported for callers that want to detect the stub
-// without importing the SDK's internal sentinel package.
-var ErrNotImplemented = sdkerror.ErrNotImplemented
+// ErrUnusable is returned by Snapshot when the snapshot cannot be trusted:
+// the catalog walk failed or the result hit a limit, so the caller must answer
+// from the server instead of a partial cache.
+var ErrUnusable = errors.New("catalogsnap: snapshot unusable, answer from the server")

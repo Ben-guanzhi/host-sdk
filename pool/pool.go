@@ -7,30 +7,62 @@
 // cached pool; browsing a server with hundreds of databases must not accumulate
 // them, so the least-recently-used one is fenced off and closed once it drains.
 //
-// Migration status: SKELETON with the cache policy implemented. The package
-// owns only the LRU/admission policy; how a pool is actually opened stays with
-// the caller (it knows the engine, DSN and tunnel). Eviction is reported to a
-// product-supplied Sink so the product can fence/close the *sql.DB with its own
-// grace period — that part is NOT YET IMPLEMENTED here.
+// Migration status: cache policy, global admission and drain are implemented.
+// The package owns only policy; how a pool is opened stays with the caller (it
+// knows the engine, DSN and tunnel). Eviction is reported to a product-supplied
+// Sink so the product can fence/close the *sql.DB with its own grace period;
+// when no Sink is supplied the pool is closed immediately as a safe default.
 package pool
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log"
 	"sync"
 	"time"
-
-	"github.com/Ben-guanzhi/host-sdk/internal/sdkerror"
 )
 
 const (
 	// DefaultMax is how many per-database pools one connection keeps live.
 	DefaultMax = 32
 	// CloseGrace bounds how long an evicted pool waits for its in-flight
-	// statements before it is closed anyway. The product's Sink owns this.
+	// statements before it is closed anyway. The product's Sink owns this;
+	// the no-Sink default uses it too.
 	CloseGrace = 30 * time.Second
+	closeTick  = 200 * time.Millisecond
 )
+
+// GlobalMaxPools bounds the total number of open pools across all Sets.
+// Without it, N connections × 32 pools × 10 connections per pool could exhaust
+// the server's connection limit. Tests may lower it to exercise the gate.
+var GlobalMaxPools = 128
+
+// GlobalGateTimeout bounds how long a Set waits at the admission gate after
+// evicting its oldest pool. Eviction closes asynchronously, so a Set with no
+// pools to evict must fail rather than spin forever.
+var GlobalGateTimeout = CloseGrace + 5*time.Second
+
+// globalPools is the process-wide admission counter.
+var globalPools struct {
+	mu    sync.Mutex
+	count int
+}
+
+// globalDialGate bounds concurrent dials across all Sets: an ER diagram walk
+// touching hundreds of databases must not issue hundreds of parallel handshakes.
+var globalDialGate = make(chan struct{}, 8)
+
+// globalCount reads the admission counter. Callers hold their Set lock, never
+// the reverse order (no code takes globalPools.mu and then a Set lock).
+func globalCount() int {
+	globalPools.mu.Lock()
+	defer globalPools.mu.Unlock()
+	return globalPools.count
+}
+
+// GlobalCount reports the number of open pools (tests and diagnostics).
+func GlobalCount() int { return globalCount() }
 
 // Opener opens a pool for one database. It is called with the database name the
 // caller asked for and must return a connected pool.
@@ -103,21 +135,52 @@ func (s *Set) GetContext(ctx context.Context, database string) (*sql.DB, error) 
 			return nil, fmt.Errorf("pool: %w", ctx.Err())
 		}
 	}
+	// Global admission gate: evict at most one pool per Get (its close is
+	// asynchronous), then wait for the global count to fall. The wait drops the
+	// lock and honours ctx/Close so a cancellation releases the caller at once.
+	evicted := false
+	gateDeadline := time.Now().Add(GlobalGateTimeout)
+	waitSeq := s.closeSeq
+	for globalCount() >= GlobalMaxPools {
+		if !evicted {
+			s.evictOldestLocked()
+			evicted = true
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			s.mu.Lock()
+			return nil, fmt.Errorf("pool: %w", ctx.Err())
+		case <-time.After(closeTick):
+		}
+		s.mu.Lock()
+		if globalCount() < GlobalMaxPools {
+			break
+		}
+		if s.closeSeq != waitSeq {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("pool: closed while waiting for the global admission gate")
+		}
+		if time.Now().After(gateDeadline) {
+			s.mu.Unlock()
+			return nil, fmt.Errorf("pool: global pool limit %d reached; evicted pools are still draining", GlobalMaxPools)
+		}
+	}
+
 	call := &dialCall{done: make(chan struct{})}
 	s.dialing[database] = call
 	opener := s.open
 	dialSeq := s.closeSeq
 	s.mu.Unlock()
 
+	// Bound concurrent dials across all Sets; cancellable so a caller does not
+	// wait for a slot after it has given up.
 	var db *sql.DB
 	var err error
-	done := make(chan struct{})
-	go func() {
-		db, err = opener(database)
-		close(done)
-	}()
 	select {
-	case <-done:
+	case globalDialGate <- struct{}{}:
+		db, err = opener(database)
+		<-globalDialGate
 	case <-ctx.Done():
 		s.mu.Lock()
 		delete(s.dialing, database)
@@ -144,6 +207,9 @@ func (s *Set) GetContext(ctx context.Context, database string) (*sql.DB, error) 
 		}
 		s.pools[database] = db
 		s.order = append(s.order, database)
+		globalPools.mu.Lock()
+		globalPools.count++
+		globalPools.mu.Unlock()
 	}
 	call.db, call.err = db, err
 	close(call.done)
@@ -171,7 +237,7 @@ func (s *Set) Close() {
 	defer s.mu.Unlock()
 	s.closeSeq++
 	for name, db := range s.pools {
-		s.retireLocked(name, db)
+		s.retireLocked(name, db) // decrements the global counter
 		delete(s.pools, name)
 	}
 	s.order = nil
@@ -188,8 +254,8 @@ func (s *Set) touchLocked(database string) {
 }
 
 // evictOldestLocked fences off the least-recently-used pool and hands it to the
-// sink. Callers hold mu. Implementations that drain in-flight statements are
-// the product's responsibility (NOT YET IMPLEMENTED here).
+// sink. Callers hold mu. With no Sink, the pool is fenced and closed once its
+// in-flight statements drain (bounded by CloseGrace).
 func (s *Set) evictOldestLocked() {
 	if len(s.order) == 0 {
 		return
@@ -205,16 +271,42 @@ func (s *Set) evictOldestLocked() {
 }
 
 func (s *Set) retireLocked(database string, db *sql.DB) {
+	// The global counter tracks pools this SDK owns, so it drops once at handoff
+	// regardless of who closes the *sql.DB afterwards.
+	globalPools.mu.Lock()
+	globalPools.count--
+	globalPools.mu.Unlock()
 	if s.sink != nil {
 		s.sink.Retire(database, db)
 		return
 	}
-	_ = db.Close()
+	// Fence: no new idle connections and no connection survives a single use.
+	// Closing immediately could land inside a statement still reading from the
+	// pool, so drain first with a bounded wait.
+	db.SetConnMaxLifetime(time.Nanosecond)
+	db.SetMaxIdleConns(0)
+	go closeWhenIdle(database, db)
 }
 
-// EvictNow is the explicit admission gate used before opening a new pool in the
-// full migration; it returns ErrNotImplemented here because global admission
-// control across all Sets is NOT YET IMPLEMENTED in this skeleton.
-func EvictNow() error {
-	return fmt.Errorf("%w: pool global admission control", sdkerror.ErrNotImplemented)
+// closeWhenIdle waits for the pool to drain, then closes it. Giving up after
+// CloseGrace bounds the memory a stalled statement can hold; past that the pool
+// is closed anyway.
+func closeWhenIdle(name string, db *sql.DB) {
+	deadline := time.Now().Add(CloseGrace)
+	for time.Now().Before(deadline) {
+		if db.Stats().InUse == 0 {
+			break
+		}
+		time.Sleep(closeTick)
+	}
+	if err := db.Close(); err != nil {
+		log.Printf("pool: close evicted pool %q: %v", name, err)
+	}
+}
+
+// EvictNow reports whether the global admission gate currently has room. It is
+// the explicit form callers can use before opening a pool of their own; the
+// Get path already applies the same gate internally.
+func EvictNow() bool {
+	return globalCount() < GlobalMaxPools
 }

@@ -28,9 +28,9 @@ L2 平台服务层 —— 所有产品宿主（L3 绑定 + L4 产品）共用的
 | `catalog` | TableProGo `internal/catalogmodel` | SKELETON | 表/列/索引/外键/触发器/约束/DDL 的中立形状；`FromKernel*` 适配器；读目录走 `dbcore.SQLDriver` |
 | `paging` | TableProGo `internal/paging` | **已实现（薄适配）** | `Keys`/`Where`/`PageCursors`/`Order`/`SeekableKeyType` 全部委托 `dbcore/keyset`，SDK 只做 `catalog.ColumnInfo` → `dbcore.ColumnInfo` 映射 |
 | `filters` | TableProGo `internal/filters` | **已实现（薄适配）** | `Where` 已提升：列匹配 + `dbcore/sqltext` 引号/字面量渲染 + 各方言 contains 转义；无引擎知识、无产品类型 |
-| `changes` | TableProGo `internal/changes` | **PARTIAL** | 中立结构与纯字面量助手（`ValueLiteral`/`ExactNumberLiteral` 等）已实现；`Build`/`BuildPlan`/`BuildUpdates` **NOT YET IMPLEMENTED** |
-| `pool` | TableProGo `internal/pool` | **PARTIAL** | LRU 缓存策略已实现（含 `Get`/`GetContext`/淘汰通知 `Sink`）；全局准入闸门与异步 drain 关闭 **NOT YET IMPLEMENTED** |
-| `catalogsnap` | TableProGo `internal/catalogsnap` | SKELETON | `Match`/`Limits`/`Source` 形状与 `SortMatches`；生成计数/TTL 缓存 `Rows`/`Walks`/`Invalidate` **NOT YET IMPLEMENTED** |
+| `changes` | TableProGo `internal/changes` | **已实现（薄适配）** | `Build`/`BuildPlan`/`BuildUpdates` 已提升：行位置上下文、乐观守卫、insert/update/delete 渲染，全部委托 `dbcore/sqltext`；无引擎知识 |
+| `pool` | TableProGo `internal/pool` | **已实现** | LRU 缓存 + 全局准入闸门（`GlobalMaxPools`/`GlobalGateTimeout`）+ 全局拨号闸门 + 无 Sink 时的 fence/异步 drain；有 Sink 时由产品决定关闭时机 |
+| `catalogsnap` | TableProGo `internal/catalogsnap` | **已实现** | `Rows`/`Walks`/`Invalidate`/`Snapshot`：generation/TTL 缓存、并发 join 单次 walk、PerDatabase/Total/Databases 上限；`Snapshot` 失败返回 `ErrUnusable` |
 
 `internal/sdkerror` 提供全局 `ErrNotImplemented` 哨兵，可用 `errors.Is` 判断。
 
