@@ -64,6 +64,14 @@ func globalCount() int {
 // GlobalCount reports the number of open pools (tests and diagnostics).
 func GlobalCount() int { return globalCount() }
 
+// SetGlobalLimits adjusts the admission knobs. Products tune them at startup;
+// tests lower them to exercise the gate. Not goroutine-safe with concurrent
+// Gets — callers are expected to set them before serving.
+func SetGlobalLimits(maxPools int, gateTimeout time.Duration) {
+	GlobalMaxPools = maxPools
+	GlobalGateTimeout = gateTimeout
+}
+
 // Opener opens a pool for one database. It is called with the database name the
 // caller asked for and must return a connected pool.
 type Opener func(database string) (*sql.DB, error)
