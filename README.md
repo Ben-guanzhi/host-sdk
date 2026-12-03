@@ -7,10 +7,11 @@ L2 平台服务层 —— 所有产品宿主（L3 绑定 + L4 产品）共用的
 （`dbcore`、`dbcore/keyset`、`dbcore/sqltext` 等），不导入任何产品 `internal/` 路径，
 也不引入任何 UI / 渲染栈依赖。
 
-> ⚠️ 本仓库当前是**可编译的骨架（skeleton）**，不是完整实现。
-> 目标是把 TableProGo `internal/` 里的通用能力逐包提升上来，让产品先切到本 SDK，
-> 再逐包替换实现、保持测试全绿。所有尚未迁移的能力都返回 `ErrNotImplemented`，
-> 绝不会输出半检查的 SQL 或伪造的缓存结果。
+> **v1.0.0 API 稳定承诺**：自 `v1.0.0` 起，已导出的包名、类型名、函数签名、
+> JSON 标签与错误语义按 Go module semver 承诺兼容；只有 major 版本才允许破坏。
+> 新能力以 minor 版本追加。尚未迁移的能力仍返回 `ErrNotImplemented`，不会输出
+> 半检查的 SQL 或伪造缓存结果；这是受支持行为，不是 API 变更。
+> 迁移/替换实现时保持签名不变；确需破坏性调整先开 RFC，再发 major。
 
 ## go.mod 与本地开发
 
