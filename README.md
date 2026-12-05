@@ -114,8 +114,11 @@ GOWORK=off go test ./...
 - **卸载**：先停引用，再导出数据，最后清注册。导出失败时组件保留（已启用的会停在 `disabled`）。
   `requiresNoActiveConnection` 为真且有活动连接时，卸载在任何东西被拆掉之前就被拒绝。
   与路线图写的顺序（清注册在导出之前）不同：先清注册再导出，一旦导出失败用户数据就丢了，违反 R10。
-- **manifest 加载器未实现**：解析 manifest 文件需要 workspace-spec 生成的 `ExtensionManifest` 类型，
-  该类型在 P1 的新 proto 里，要等 `workspace-spec` 发布新 tag 后才能 versioned require。
-  目前宿主需自行读出字段后调用 `Install`。
+- **manifest 加载器**：`extension.LoadManifest(data)` 用随 Go 绑定嵌入的
+  `extension-manifest.schema.json`（workspace-spec ≥ v0.7.0）校验 manifest，再转换成生成的
+  `spec.ExtensionManifest`。枚举字面量（`net:db`、`plugin/v2`）经绑定生成的映射表转换
+  （workspace-spec ≥ v0.9.0），没有手写对照表；`runtime=wasm` 即使通过 schema 也被拒绝。
+  宿主拿到结果后，用 `spec.Permission_wire_name` 还原权限字面量再调用 `Install`。
+  契约新增枚举字段时 `TestLoadManifestKnowsEveryEnumOfTheContract` 会失败，提醒补转换。
 
 验证：`GOWORK=off go test ./...`，`CGO_ENABLED=1 go test -race ./extension/ .`。
