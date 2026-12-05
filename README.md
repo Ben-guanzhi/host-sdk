@@ -92,3 +92,30 @@ GOWORK=off go test ./...
 ```
 
 测试均为纯内存单测，不需要任何数据库。
+
+## extension：可选件宿主运行时（ADR-001 / P2）
+
+`extension` 包是可选件（extension / plugin / tool）的宿主运行时，只含机制、不含业务：
+
+| 文件 | 内容 |
+|---|---|
+| `state.go` | 生命周期状态机 `absent → installed → enabled ⇄ disabled`，非法迁移一律拒绝且不改状态 |
+| `permission.go` | 权限代理：默认拒绝，未声明即无；拒绝写审计（只含能力名） |
+| `manager.go` | 注册表：安装 / 启用 / 禁用 / 卸载 / 回滚，软依赖解析，同一组件的迁移串行化 |
+| `store.go` | 内存与文件两种持久化（原子写） |
+| `points.go` | 12 个扩展点接口（10 组）及其注册表 |
+| `version.go` | 宿主兼容窗口匹配（`>=3.2.0 <5.0.0`、`^`、`~`） |
+
+约束与边界：
+
+- **依赖方向（R8）**：host-sdk 的其它包不得 import 本包，`extension_claims_test.go`（模块根）守护；
+  同一文件还检查 go.mod 无本地 replace、权限不越界、依赖图无环、未使用 `-buildmode=plugin`。
+- **不做 WASM 插件宿主**：`runtime=wasm` 是保留值，`Install` 直接拒绝（`ErrUnsupportedRuntime`）。
+- **卸载**：先停引用，再导出数据，最后清注册。导出失败时组件保留（已启用的会停在 `disabled`）。
+  `requiresNoActiveConnection` 为真且有活动连接时，卸载在任何东西被拆掉之前就被拒绝。
+  与路线图写的顺序（清注册在导出之前）不同：先清注册再导出，一旦导出失败用户数据就丢了，违反 R10。
+- **manifest 加载器未实现**：解析 manifest 文件需要 workspace-spec 生成的 `ExtensionManifest` 类型，
+  该类型在 P1 的新 proto 里，要等 `workspace-spec` 发布新 tag 后才能 versioned require。
+  目前宿主需自行读出字段后调用 `Install`。
+
+验证：`GOWORK=off go test ./...`，`CGO_ENABLED=1 go test -race ./extension/ .`。
