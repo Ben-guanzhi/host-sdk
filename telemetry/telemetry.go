@@ -32,12 +32,27 @@ func (m Metric) Add(n uint64) Metric {
 	return m
 }
 
-// BucketKey 是聚合维度的键（驱动 / 会话 / 查询）。
+// 聚合维度的键（驱动 / 会话 / 查询）。v6 #9 增加形态维度（in-tree / sidecar /
+// embedded / wasm），使「形态使用」周期报告可出（张力 2）。
+//
+// Form 为 "" 表示未指定（继承 driver 优先口径），与 v3 行为兼容。
 type BucketKey struct {
 	Driver  string
 	Session string
 	GroupBy string
+	Form    Form
 }
+
+// Form 是能力调用的形态路径（对应 dbcore/embedded 决策表：树内 / sidecar /
+// 嵌入库 / wasm）。这是 v6 #9 新增的聚合维度——形态收敛评估（#7）的实证落点。
+type Form string
+
+const (
+	FormInTree   Form = "in-tree"
+	FormSidecar  Form = "sidecar"
+	FormEmbedded Form = "embedded"
+	FormWasm     Form = "wasm"
+)
 
 // Aggregator 是可选的指标聚合器。零值 NewAggregator 即一个空的聚合状态。
 type Aggregator struct {
@@ -57,16 +72,23 @@ func NewAggregator() *Aggregator {
 //
 // 零开销：无 metrics 接入的宿主不调用本方法，聚合器永远不会被写，计数器为空。
 func (a *Aggregator) Observe(driver, session, groupBy string) {
+	a.ObserveWithForm(driver, session, groupBy, Form(""))
+}
+
+// ObserveWithForm 同 Observe，额外指定能力调用的形态路径（v6 #9）。
+// form 传 "" 等价于 Observe（兼容 v3 调用）。
+// 形态维度是形态收敛评估（#7）的实证落点：聚合同一形态路径上的调用次数，
+// 为「哪些形态真被用、哪些场景选错」提供数据。
+func (a *Aggregator) ObserveWithForm(driver, session, groupBy string, form Form) {
 	if driver != "" {
-		// 驱动维度优先于会话：按驱动聚合（组内再按 session 细分）是诊断的常用口径。
-		bk := BucketKey{Driver: driver, GroupBy: groupBy}
+		bk := BucketKey{Driver: driver, GroupBy: groupBy, Form: form}
 		a.mu.Lock()
 		a.metrics[bk] = a.metrics[bk].Add(1)
 		a.total = a.total.Add(1)
 		a.mu.Unlock()
 		return
 	}
-	bk := BucketKey{Session: session, GroupBy: groupBy}
+	bk := BucketKey{Session: session, GroupBy: groupBy, Form: form}
 	a.mu.Lock()
 	a.metrics[bk] = a.metrics[bk].Add(1)
 	a.total = a.total.Add(1)

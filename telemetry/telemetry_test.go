@@ -65,3 +65,30 @@ func TestAggregatorIsEmptyByDefault(t *testing.T) {
 		t.Fatalf("empty total = %d, want 0", a.Total().Value)
 	}
 }
+
+// TestAggregatorFormDimension 验证 v6 #9 形态维度按 form 细分（冲突：同驱动+会话+
+// 组名但不同形态 = 不同桶）。
+func TestAggregatorFormDimension(t *testing.T) {
+	a := NewAggregator()
+	a.ObserveWithForm("postgres", "s1", "query", FormEmbedded)
+	a.ObserveWithForm("postgres", "s1", "query", FormSidecar)
+	out := a.Snapshot()
+	if len(out) != 2 {
+		t.Fatalf("want 2 buckets (form-distinct), got %d: %v", len(out), out)
+	}
+	// 兼容 v3：observe 不带 form 时归到 form="" 桶。
+	a2 := NewAggregator()
+	a2.Observe("mysql", "s1", "query")
+	out2 := a2.Snapshot()
+	if len(out2) != 1 {
+		t.Fatalf("v3 compatible observe must keep 1 bucket with empty form, got %d: %v", len(out2), out2)
+	}
+}
+
+// TestFormConstantsCoverDecisionTable 形态枚举覆盖嵌入决策表四形态。
+func TestFormConstantsCoverDecisionTable(t *testing.T) {
+	got := map[Form]bool{FormInTree: true, FormSidecar: true, FormEmbedded: true, FormWasm: true}
+	if len(got) != 4 {
+		t.Fatal("expected 4 forms")
+	}
+}
