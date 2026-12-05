@@ -7,6 +7,7 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"time"
 )
 
 // Kind names an extension point of the manifest contract (roadmap §4.2). The
@@ -26,6 +27,8 @@ const (
 	KindEditorIntelligence    Kind = "editor-intelligence"
 	KindAIToolProvider        Kind = "ai-tool-provider"
 	KindUISkin                Kind = "ui-skin"
+	KindPolicyEnforcer        Kind = "policy-enforcer"
+	KindLogSink               Kind = "log-sink"
 )
 
 var kindNames = map[Kind]string{
@@ -34,6 +37,7 @@ var kindNames = map[Kind]string{
 	KindResultTransformer: "ResultTransformer", KindImporter: "Importer", KindExporter: "Exporter",
 	KindSQLAction: "SQLAction", KindEditorIntelligence: "EditorIntelligence",
 	KindAIToolProvider: "AIToolProvider", KindUISkin: "UISkin",
+	KindPolicyEnforcer: "PolicyEnforcer", KindLogSink: "LogSink",
 }
 
 // Extension points. These interfaces are contracts only: they carry no logic,
@@ -151,6 +155,40 @@ type AIToolProvider interface {
 type UISkin interface {
 	Name() string
 	Theme() map[string]string
+}
+
+// Policy names a capability the host is about to exercise, e.g. "ai",
+// "mcp", "plugins". Args carry what the policy needs to decide; nothing else.
+type Policy struct {
+	Capability string         `json:"capability"`
+	Args       map[string]any `json:"args"`
+}
+
+// Decision is a policy's answer. When Allowed is false, Reason says what the
+// user can do about it (a missing licence, an administrator's setting).
+type Decision struct {
+	Allowed bool   `json:"allowed"`
+	Reason  string `json:"reason"`
+}
+
+// PolicyEnforcer vets a host operation before it runs. It observes and
+// vetoes; it never performs the operation itself.
+type PolicyEnforcer interface {
+	Policies() []string
+	Check(ctx context.Context, p Policy) (Decision, error)
+}
+
+// LogRecord is one line of the application's log, before any redaction.
+type LogRecord struct {
+	Time    time.Time
+	Level   string
+	Message string
+}
+
+// LogSink receives every line the application logs. An absent or disabled
+// sink leaves the host's default logging in place.
+type LogSink interface {
+	WriteLog(r LogRecord)
 }
 
 // ErrWrongKind is returned when an entrypoint does not implement the interface
@@ -353,6 +391,12 @@ func implements(kind Kind, ep any) bool {
 	case KindUISkin:
 		_, ok := ep.(UISkin)
 		return ok
+	case KindPolicyEnforcer:
+		_, ok := ep.(PolicyEnforcer)
+		return ok
+	case KindLogSink:
+		_, ok := ep.(LogSink)
+		return ok
 	}
 	return false
 }
@@ -404,6 +448,14 @@ func (p *Points) AIToolProviders() []AIToolProvider {
 
 // UISkins returns every attached UISkin.
 func (p *Points) UISkins() []UISkin { return cast[UISkin](p.list(KindUISkin)) }
+
+// PolicyEnforcers returns every attached PolicyEnforcer.
+func (p *Points) PolicyEnforcers() []PolicyEnforcer {
+	return cast[PolicyEnforcer](p.list(KindPolicyEnforcer))
+}
+
+// LogSinks returns every attached LogSink.
+func (p *Points) LogSinks() []LogSink { return cast[LogSink](p.list(KindLogSink)) }
 
 func cast[T any](in []any) []T {
 	out := make([]T, 0, len(in))
