@@ -158,6 +158,34 @@ func Verify(allow *AllowList, env Envelope, artifact []byte) error {
 	return nil
 }
 
+// VerifyEnvelope 只验签名本身：签名覆盖 digest + payload。它不重新哈希
+// artifact —— 调用方（如市场安装路径）已经用目录里的 sha256 核对过字节。
+// 需要字节级保证时用 Verify。
+func VerifyEnvelope(allow *AllowList, env Envelope) error {
+	if env.Algorithm != AlgorithmEd25519 {
+		return fmt.Errorf("%w: %q", ErrUnsupportedAlgorithm, env.Algorithm)
+	}
+	if !strings.HasPrefix(env.ArtifactDigest, "sha256:") || len(env.ArtifactDigest) != len("sha256:")+64 {
+		return fmt.Errorf("%w: artifactDigest %q 不是 sha256:<64hex>", ErrMalformedEnvelope, env.ArtifactDigest)
+	}
+	key, ok := allow.Lookup(env.KeyID)
+	if !ok {
+		return ErrUnknownKey
+	}
+	payload, err := base64.StdEncoding.DecodeString(env.Payload)
+	if err != nil {
+		return fmt.Errorf("%w: payload 不是 base64: %v", ErrMalformedEnvelope, err)
+	}
+	sig, err := base64.StdEncoding.DecodeString(env.Signature)
+	if err != nil {
+		return fmt.Errorf("%w: signature 不是 base64: %v", ErrMalformedEnvelope, err)
+	}
+	if !ed25519.Verify(key, signedMessage(env.ArtifactDigest, payload), sig) {
+		return ErrSignatureInvalid
+	}
+	return nil
+}
+
 // signedMessage 是签名覆盖的字节：digest 与 payload 用 NUL 分隔。
 // 用分隔符而不是拼接，避免 "sha256:abc"+"def" 与 "sha256:ab"+"cdef" 撞车。
 func signedMessage(digest string, payload []byte) []byte {
