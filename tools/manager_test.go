@@ -32,6 +32,17 @@ func helper(t *testing.T) {
 	case "exit1":
 		fmt.Fprintln(os.Stderr, "boom")
 		os.Exit(1)
+	case "stdin-echo":
+		buf := make([]byte, 64)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				fmt.Printf("pong:%s", buf[:n])
+			}
+			if err != nil {
+				return
+			}
+		}
 	case "stdin-eof":
 		buf := make([]byte, 1)
 		for {
@@ -316,4 +327,54 @@ func TestLogBufferIsBounded(t *testing.T) {
 	if len(lines) != 3 || lines[0].Text != "7" || lines[2].Text != "9" {
 		t.Errorf("缓冲 = %v", lines)
 	}
+}
+
+// 订阅要能拿到进程的每一行输出：协议客户端（LSP/MCP）依赖它，而日志不依赖它。
+func TestSubscriptionReceivesLines(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=TestManagerHelperProcess")
+	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "TOOL_MODE=echo")
+	p, err := startProcess("sub", cmd, NewLogBuffer(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop(t.Context(), time.Second) }()
+	lines, stop := p.Subscribe()
+	defer stop()
+	got := ""
+	deadline := time.After(5 * time.Second)
+	for !strings.Contains(got, "tool says hi") {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				t.Fatalf("频道提前关闭，只收到 %q", got)
+			}
+			got += l.Text + "|"
+		case <-deadline:
+			t.Fatalf("没收到工具输出，只收到 %q", got)
+		}
+	}
+}
+
+// 协议进程：写请求 → 收响应。用测试进程自己扮演一个 stdio 工具。
+func TestProcessRoundTrip(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=TestManagerHelperProcess")
+	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "TOOL_MODE=stdin-echo")
+	p, err := startProcess("rt", cmd, NewLogBuffer(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Stop(t.Context(), time.Second) }()
+	if _, err := fmt.Fprintf(p.Stdin(), "ping\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, l := range p.Logs().Lines() {
+			if strings.Contains(l.Text, "pong") {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("没收到响应，日志 = %+v", p.Logs().Lines())
 }

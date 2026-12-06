@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -80,7 +79,7 @@ type Process struct {
 	mu      sync.Mutex
 	err     error
 	subs    map[chan Line]struct{}
-	subDone chan struct{}
+	rawSubs map[chan []byte]struct{}
 }
 
 // startProcess 启动一个工具进程，把两路输出汇聚并广播。stdin 默认由本函数
@@ -97,7 +96,7 @@ func startProcess(id string, cmd *exec.Cmd, logs *LogBuffer) (*Process, error) {
 
 	p := &Process{
 		id: id, cmd: cmd, logs: logs, stdin: stdinW,
-		done: make(chan struct{}), subs: map[chan Line]struct{}{}, subDone: make(chan struct{}),
+		done: make(chan struct{}), subs: map[chan Line]struct{}{}, rawSubs: map[chan []byte]struct{}{},
 	}
 	for _, stream := range []string{"stdout", "stderr"} {
 		pr, pw, err := os.Pipe()
@@ -124,30 +123,81 @@ func startProcess(id string, cmd *exec.Cmd, logs *LogBuffer) (*Process, error) {
 	return p, nil
 }
 
-// drain 把一路输出按行读出来：一份进日志，一份广播给协议客户端。
+// drain 把一路输出读出来，同时喂给两条路：
+//
+//   - 日志：按行切分进 LogBuffer（行是日志的天然单位）；
+//   - 原始字节：广播给协议客户端。
+//
+// 协议客户端必须拿原始字节而不是行：LSP 的消息正文不以换行结尾，按行广播
+// 会让正文一直卡在扫描器里，直到下一条消息的 Content-Length 到来——帧就
+// 串了。MCP 是逐行的，但让它自己切，协议差异就留在协议客户端里。
 func (p *Process) drain(stream string, r io.Reader) {
 	defer func() {
-		// 流结束时把广播频道关掉，客户端的 range 自然退出。
+		// 流结束时把两个频道都关掉，客户端的 range 自然退出。
 		p.mu.Lock()
 		for ch := range p.subs {
 			close(ch)
 		}
+		for ch := range p.rawSubs {
+			close(ch)
+		}
 		p.subs = map[chan Line]struct{}{}
+		p.rawSubs = map[chan []byte]struct{}{}
 		p.mu.Unlock()
 	}()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := Line{Time: time.Now(), Stream: stream, Text: trimCR(sc.Bytes())}
-		p.logs.Add(stream, line.Text)
-		p.mu.Lock()
-		for ch := range p.subs {
-			select {
-			case ch <- line:
-			default: // 慢客户端丢一行，不拖累工具
+	buf := make([]byte, 32*1024)
+	var pending []byte
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			p.broadcastRaw(stream, chunk)
+			pending = append(pending, chunk...)
+			for {
+				i := bytes.IndexByte(pending, '\n')
+				if i < 0 {
+					break
+				}
+				p.emitLine(stream, pending[:i])
+				pending = pending[i+1:]
 			}
 		}
-		p.mu.Unlock()
+		if err != nil {
+			if len(pending) > 0 {
+				p.emitLine(stream, pending)
+			}
+			return
+		}
+	}
+}
+
+// emitLine 把一整行同时送进日志缓冲和行订阅者。日志是主体，行订阅是给
+// "看看它刚才说了什么"的调用方——协议客户端走原始字节。
+func (p *Process) emitLine(stream string, raw []byte) {
+	text := trimCR(raw)
+	p.logs.Add(stream, text)
+	p.mu.Lock()
+	for ch := range p.subs {
+		select {
+		case ch <- Line{Time: time.Now(), Stream: stream, Text: text}:
+		default: // 慢客户端丢一行，不拖累工具
+		}
+	}
+	p.mu.Unlock()
+}
+
+// broadcastRaw 把一段原始输出送给协议客户端。频道有缓冲，慢客户端丢数据
+// 不拖累工具——协议客户端自己会因超时报错，比把工具卡住好。
+func (p *Process) broadcastRaw(stream string, chunk []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for ch := range p.rawSubs {
+		// 每个订阅者拿到自己的副本：频道是共享的，底层数组不能复用。
+		cp := append([]byte(nil), chunk...)
+		select {
+		case ch <- cp:
+		default:
+		}
 	}
 }
 
@@ -189,8 +239,11 @@ func (p *Process) Err() error {
 // Wait 等到进程退出。
 func (p *Process) Wait() { <-p.done }
 
-// Subscribe 订阅工具的输出流，返回一个频道和退订函数。给协议客户端用；
-// 日志不依赖它，所以退订不会影响汇聚。
+// Done 返回进程退出时关闭的频道——探活要能说"它在我等待期间自己没了"。
+func (p *Process) Done() <-chan struct{} { return p.done }
+
+// Subscribe 订阅工具输出的行（日志视角，给"看看它刚才说了什么"用）。
+// 协议客户端要用 SubscribeRaw —— 消息正文不以换行结尾。
 func (p *Process) Subscribe() (<-chan Line, func()) {
 	ch := make(chan Line, 256)
 	p.mu.Lock()
@@ -202,6 +255,26 @@ func (p *Process) Subscribe() (<-chan Line, func()) {
 			p.mu.Lock()
 			if _, ok := p.subs[ch]; ok {
 				delete(p.subs, ch)
+				close(ch)
+			}
+			p.mu.Unlock()
+		})
+	}
+}
+
+// SubscribeRaw 订阅工具输出的原始字节块，给协议客户端（LSP 的
+// Content-Length 帧、MCP 的逐行 JSON-RPC）自己组装消息。
+func (p *Process) SubscribeRaw() (<-chan []byte, func()) {
+	ch := make(chan []byte, 64)
+	p.mu.Lock()
+	p.rawSubs[ch] = struct{}{}
+	p.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			p.mu.Lock()
+			if _, ok := p.rawSubs[ch]; ok {
+				delete(p.rawSubs, ch)
 				close(ch)
 			}
 			p.mu.Unlock()
