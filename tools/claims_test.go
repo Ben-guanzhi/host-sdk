@@ -33,8 +33,16 @@ var toolAllowed = map[string]bool{
 // toolForbidden 是工具侧明确禁止的 import 前缀。
 var toolForbidden = []string{
 	"tablepro-go",                      // 宿主产品（L4）
-	"github.com/Ben-guanzhi/host-sdk/", // 平台服务的其它包（只许 extension）
+	"github.com/Ben-guanzhi/host-sdk/", // 平台服务的其它包（只许 extension 与中性清单层）
 	"github.com/Ben-guanzhi/dbcore",    // 内核
+}
+
+// toolNeutralAllowed 是工具侧批准的中性契约层（ADR-001 R8 修复，2026-12-08）：
+// internal/manifest 是 extension 与 tools 共享的 workspace-spec 清单校验层，
+// 不是平台服务本体。tools 只从这里拿 schema 校验，不触达 extension 包；
+// 该白名单的存在正是为了让 R8 违规（tools→extension）不再需要存在。
+var toolNeutralAllowed = []string{
+	"github.com/Ben-guanzhi/host-sdk/internal/manifest",
 }
 
 func isStdlib(path string) bool {
@@ -49,6 +57,13 @@ func isStdlib(path string) bool {
 func toolImportAllowed(imp string) bool {
 	if isStdlib(imp) {
 		return true
+	}
+	// Neutral manifest layer is checked BEFORE the host-sdk/ prefix ban:
+	// it lives under host-sdk/ but is the approved shared contract layer.
+	for _, neutral := range toolNeutralAllowed {
+		if imp == neutral || strings.HasPrefix(imp, neutral+"/") {
+			return true
+		}
 	}
 	for _, bad := range toolForbidden {
 		if imp == bad || strings.HasPrefix(imp, bad+"/") {

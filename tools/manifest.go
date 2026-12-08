@@ -18,7 +18,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/Ben-guanzhi/host-sdk/extension"
+	"github.com/Ben-guanzhi/host-sdk/internal/manifest"
 	"github.com/Ben-guanzhi/workspace-spec/gen/go/spec"
 )
 
@@ -38,11 +38,11 @@ type Manifest struct {
 	raw *spec.ExtensionManifest
 }
 
-// LoadManifest 校验并解析一份工具清单。复用 extension.LoadManifest 做契约校验
-// （同一份 schema、同一套枚举表），再补上本包自己的两条约束：
+// LoadManifest 校验并解析一份工具清单。复用中性清单层（internal/manifest）做
+// 契约校验（同一份 schema、同一套枚举表），再补上本包自己的两条约束：
 // kind 必须是 tool，runtime 必须是 process——扩展与插件不是外部工具。
 func LoadManifest(data []byte) (*Manifest, error) {
-	m, err := extension.LoadManifest(data)
+	m, err := manifest.LoadManifest(data)
 	if err != nil {
 		return nil, err
 	}
