@@ -15,10 +15,10 @@ L2 平台服务层 —— 所有产品宿主（L3 绑定 + L4 产品）共用的
 
 ## go.mod 与本地开发
 
-`go.mod` 只声明 `require github.com/Ben-guanzhi/dbcore v0.18.4`，**没有 `replace`**
-（这是硬性架构规则：新克隆必须能 `go get` 构建）。本地编辑 dbcore 时，由父目录
-`go.work`（`D:\tools\db\go.work`，不在本仓内、不要修改）提供本地覆盖；lead 负责
-把本模块加入 workspace。单独构建本模块时用 `GOWORK=off`。
+`go.mod` 只声明 `require github.com/Ben-guanzhi/dbcore v0.21.0`，**没有 `replace`**
+（这是硬性架构规则：新克隆必须能 `go get` 构建）。本地联调靠本机模块缓存
+（`GOMODCACHE`）或 CI 预置凭证；根 `go.work` 已于 2026-12-07 终局移除。
+单独构建本模块时用 `GOWORK=off`。
 
 ## 包地图
 
@@ -78,11 +78,42 @@ where, args, err := paging.Where("postgres", keys, cursor, false)
 
 - `session.Manager` 的具体实现（open/close、每库路由、事务注册）——产品侧仍持有；
 - `gridmodel.Render`（渲染属于 L3 宿主绑定，不属于 SDK）；
-- `catalog.ReadStructure`（目录 walk 需持有 `dbcore.SQLDriver` 会话）；
+- `catalog.ReadStructure`（**范围外，非待办——见 ADR-004**：所需 triggers/checks/partitions/DDL 重建能力超出 `dbcore.SQLDriver`，产品侧 `GetTableStructure` 持有引擎特化实现）；
 - `filters.Where` 的 SQL 字面量/方言渲染；
 - `changes.Build` / `BuildPlan` / `BuildUpdates` 的语句生成；
 - `pool` 的全局准入闸门与 eviction 后的异步 drain 关闭（`EvictNow` 返回哨兵）；
 - `catalogsnap.Cache.Rows` / `Walks` / `Invalidate` 的生成计数与 TTL 缓存策略。
+
+## 已发布但工作区内无调用者的导出（speculative surface）
+
+以下导出符号自 v1.3.0 起已随 host-sdk 发布，但**工作区内没有任何调用者**
+（含测试；2026-12-14 全仓扫描）。它们是为迁移预留的浅层适配器/辅助函数，
+属于 APOSD（《软件设计的哲学》）意义上的「投机性通用」：接口已定、调用方未出现。
+
+| 符号 | 位置 | 说明 |
+|---|---|---|
+| `session.SQLFrom` / `session.TxFrom` | session/session.go | 纯转发到 `Connection.AsSQL` / `AsSQLTx`（透传方法） |
+| `session.NotYetImplemented` | session/session.go | 暴露 `sdkerror.ErrNotImplemented` |
+| `gridmodel.ToKernelColumns` / `gridmodel.RowsFromKernel` | gridmodel/gridmodel.go | 内核 ↔ SDK 形状适配器，尚无可核实的调用方 |
+| `catalog.FromKernelColumns` / `catalog.FromKernelTables` / `catalog.ColumnsToGrid` | catalog/catalog.go | 同上；注意 `catalog.FromKernelColumns` 与 `gridmodel.FromKernelColumns` **同名不同义** |
+
+**处置约定**：
+- **不静默删除**——`v1.0.0 API 稳定承诺`规定只有 major 版本才允许破坏性调整。
+- 确需移除时：**先开 RFC**（附无调用者的证据与替代路径），**再发 major**。
+- 新增此类「已导出但无调用者」的符号前，必须在 PR 里写明预期调用方；
+  否则不要用导出 API 占位——未迁移的能力返回 `ErrNotImplemented` 即可。
+- 命名：两个 `FromKernelColumns` 同属已发布 API，暂不改名；**新增**适配器请用限定名
+  （如 `CatalogColumnsFromKernel` / `GridColumnsFromKernel`），避免重演同名不同义。
+
+### 整包级「通用专用混合体」（2026-12-15 补记）
+
+`tools/{aidbagent,ideagittool,jdtls,llamabins,runlite}` 五个包各适配一个**具体外部工具**
+（进程启动 / 探活 / 清单），工作区内**均无生产调用者**（仅 SDK 自测试，2026-12-15 全仓扫描）。
+它们是 APOSD 意义上的「通用专用混合体」——专用工具知识落在通用 SDK。
+按 ADR-001 三分类属 `tool`（外部进程，只适配不内置），架构分层未破坏；
+但同样受 `v1.0.0 API 稳定承诺`保护，**不静默删除**：确需移除须先 RFC、再发 major。
+新增此类包必须在 PR 写明真实调用方，否则用 `ErrNotImplemented` 占位。
+详见 `dev-assets/workspace-orchestrator/REVIEW-aposd-qualitative-2026-12-15.md`。
 
 ## 验证
 

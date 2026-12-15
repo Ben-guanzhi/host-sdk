@@ -152,10 +152,11 @@ func FromKernelTables(in []dscore.TableInfo) []TableInfo {
 	return out
 }
 
-// ReadStructure is NOT YET IMPLEMENTED at the SDK layer. The walk belongs to a
-// product adapter holding a dscore.SQLDriver; it can assemble TableStructure
-// from ListColumns/ListIndexes/ListForeignKeys/CreateTableSQL and then call the
-// FromKernel* helpers above. The SDK does not own a live session.
+// ReadStructure is out of scope for the SDK (ADR-004), not a pending TODO.
+// The catalog walk needs triggers/checks/partitions/viewDDL and engine-specific
+// type/default/DDL reconstruction, none of which dbcore.SQLDriver exposes; the
+// product adapter owns that logic (TableProGo/catalog.go GetTableStructure).
+// Revisit only via a new ADR when the kernel gains those capabilities.
 func ReadStructure(driver dscore.SQLDriver, schema, table string) (TableStructure, error) {
 	return TableStructure{}, sdkerror.ErrNotImplemented
 }
