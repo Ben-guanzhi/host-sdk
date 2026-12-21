@@ -1,0 +1,53 @@
+# L2 platform service CI: build + vet + race tests under GOWORK=off.
+#
+# host-sdk requires dbcore and workspace-spec/gen/go/spec. Both are public since
+# 2026-12-21 (TableProGo 0a9c984), so the go tool fetches them straight from the
+# proxy and no credential step is needed.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-host-sdk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: go (build / vet / test -race)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      # GOWORK=off: the module must stand on its published requires alone. A
+      # workspace file on the runner would hide a stale go.mod/go.sum (the
+      # host-sdk v1.4.0 force-move left two consumers stale for exactly that
+      # reason, invisible until someone built outside a workspace).
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: go vet
+        env:
+          GOWORK: off
+        run: go vet ./...
+
+      - name: go build
+        env:
+          GOWORK: off
+        run: go build ./...
+
+      - name: go test -race
+        env:
+          GOWORK: off
+        run: go test -race -count=1 ./...
