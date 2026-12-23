@@ -299,6 +299,16 @@ func (p *Process) Stop(ctx context.Context, grace time.Duration) error {
 	case <-timer.C:
 	}
 	if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		// 进程可能已在 Kill 前自行退出：done 可能尚未关闭，但 Windows 上
+		// 对已退出进程 Kill 会报 "Access is denied"，这不应作为停止错误。
+		select {
+		case <-p.done:
+			return nil
+		case <-time.After(50 * time.Millisecond):
+		}
+		if p.cmd.ProcessState != nil {
+			return nil
+		}
 		return fmt.Errorf("tools: kill %s: %w", p.id, err)
 	}
 	<-p.done

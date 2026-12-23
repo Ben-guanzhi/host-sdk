@@ -16,6 +16,7 @@
 package telemetry
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 )
@@ -41,6 +42,14 @@ type BucketKey struct {
 	Session string
 	GroupBy string
 	Form    Form
+}
+
+// String returns a stable dimension key used for reporting and diffing.
+func (bk BucketKey) String() string {
+	if bk.Driver != "" {
+		return fmt.Sprintf("driver=%s group=%s form=%s", bk.Driver, bk.GroupBy, bk.Form)
+	}
+	return fmt.Sprintf("session=%s group=%s form=%s", bk.Session, bk.GroupBy, bk.Form)
 }
 
 // Form 是能力调用的形态路径（对应 dbcore/embedded 决策表：树内 / sidecar /
@@ -100,7 +109,8 @@ func (a *Aggregator) Snapshot() []Metric {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := make([]Metric, 0, len(a.metrics))
-	for _, m := range a.metrics {
+	for bk, m := range a.metrics {
+		m.Key = bk.String()
 		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool {

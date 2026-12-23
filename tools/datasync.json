@@ -1,0 +1,13 @@
+{
+  "id": "DataSync",
+  "name": "DataSync",
+  "version": "1.0.0",
+  "protocol": "node",
+  "state": "registered",
+  "manifest": {
+    "description": "External data sync tool; only registered in host-sdk/tools, not built into core or products.",
+    "stack": "node",
+    "domain": "external",
+    "decision": "P6-D13"
+  }
+}
