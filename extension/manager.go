@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -21,6 +22,9 @@ var (
 	ErrUnsupportedRuntime = errors.New("extension: runtime is not supported by this host")
 	ErrNotEnabled         = errors.New("extension: component is not enabled")
 	ErrNoID               = errors.New("extension: component id is empty")
+	// ErrHostIncompatible means the component's manifest spec.host window does
+	// not cover this host's version. Rejected at install time.
+	ErrHostIncompatible = errors.New("extension: host version is outside the component's window")
 )
 
 // RuntimeWasm is the reserved runtime value of the manifest contract. No WASM
@@ -45,6 +49,9 @@ type InstallOptions struct {
 	Requires                   []Dependency
 	RequiresNoActiveConnection bool
 	Manifest                   json.RawMessage
+	// HostWindow is the manifest's spec.host comparator list (e.g.
+	// ">=3.2.0 <5.0.0"). Empty skips the host-version check.
+	HostWindow string
 }
 
 // Snapshot is a read-only view of a registered component.
@@ -82,15 +89,33 @@ type Manager struct {
 	store   Store
 	broker  *Broker
 	hooks   Hooks
+	// hostVersion is this host's identity, semver-prefixed. Empty disables
+	// host-window validation at install.
+	hostVersion string
+}
+
+// ManagerOption configures optional host identity on a Manager.
+type ManagerOption func(*Manager)
+
+// WithHostVersion tells the manager which host version to compare against each
+// component's manifest spec.host window at install time. An empty or non-semver
+// value (e.g. "dev" in local builds) disables the comparison rather than
+// refusing every component.
+func WithHostVersion(v string) ManagerOption {
+	return func(m *Manager) { m.hostVersion = strings.TrimSpace(v) }
 }
 
 // NewManager returns a manager backed by store. A nil broker is replaced by an
 // empty one, so permissions still deny by default.
-func NewManager(store Store, broker *Broker, hooks Hooks) *Manager {
+func NewManager(store Store, broker *Broker, hooks Hooks, opts ...ManagerOption) *Manager {
 	if broker == nil {
 		broker = NewBroker(BrokerOptions{})
 	}
-	return &Manager{entries: make(map[string]*entry), store: store, broker: broker, hooks: hooks}
+	m := &Manager{entries: make(map[string]*entry), store: store, broker: broker, hooks: hooks}
+	for _, o := range opts {
+		o(m)
+	}
+	return m
 }
 
 // ErrorCode maps an error returned by this package to its PROTOCOL-v3 code.
@@ -119,6 +144,8 @@ func ErrorCode(err error) string {
 		return "ERR_HOST_INCOMPATIBLE"
 	case errors.Is(err, ErrNotFound):
 		return "ERR_NOT_SUPPORTED"
+	case errors.Is(err, ErrHostIncompatible):
+		return "ERR_HOST_INCOMPATIBLE"
 	default:
 		return "ERR_INTERNAL"
 	}
@@ -133,6 +160,9 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) ([]string, e
 	}
 	if opts.Runtime == RuntimeWasm {
 		return nil, fmt.Errorf("%w: %s is a reserved value", ErrUnsupportedRuntime, RuntimeWasm)
+	}
+	if err := m.checkHostWindow(opts.HostWindow); err != nil {
+		return nil, err
 	}
 	for _, d := range opts.Requires {
 		if !d.Optional {
@@ -172,6 +202,29 @@ func (m *Manager) Install(ctx context.Context, opts InstallOptions) ([]string, e
 		return nil, err
 	}
 	return append([]string(nil), e.unsatisfied...), nil
+}
+
+// checkHostWindow compares the component's spec.host window against the host
+// version. With no host identity (empty or non-semver, e.g. "dev") there is
+// nothing to compare against, so the check passes: an honest local build does
+// not refuse every component. A malformed window is a manifest failure
+// (ERR_MANIFEST_INVALID); a well-formed window that excludes the host is
+// ERR_HOST_INCOMPATIBLE.
+func (m *Manager) checkHostWindow(window string) error {
+	if window == "" || m.hostVersion == "" {
+		return nil
+	}
+	if _, err := parseVersion(m.hostVersion); err != nil {
+		return nil
+	}
+	ok, err := SatisfiesHost(m.hostVersion, window)
+	if err != nil {
+		return fmt.Errorf("%w: host window %q: %v", ErrInvalidManifest, window, err)
+	}
+	if !ok {
+		return fmt.Errorf("%w: host %s does not satisfy %q", ErrHostIncompatible, m.hostVersion, window)
+	}
+	return nil
 }
 
 // refreshDependenciesLocked recomputes which soft dependencies of every

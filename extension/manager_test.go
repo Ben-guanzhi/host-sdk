@@ -130,6 +130,44 @@ func TestManagerRefusesHardDependency(t *testing.T) {
 	mustState(t, m, "ext.a", Absent)
 }
 
+// A component whose spec.host window excludes this host is refused at install
+// (ERR_HOST_INCOMPATIBLE) and never registered; a malformed window is a
+// manifest failure; an unknown host identity ("dev") does not brick installs.
+func TestInstallChecksHostWindow(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(&MemoryStore{}, nil, Hooks{}, WithHostVersion("4.1.0"))
+
+	ok := opts("ext.ok")
+	ok.HostWindow = ">=3.2.0 <5.0.0"
+	if _, err := m.Install(ctx, ok); err != nil {
+		t.Fatalf("compatible window rejected: %v", err)
+	}
+	mustState(t, m, "ext.ok", Installed)
+
+	outside := opts("ext.outside")
+	outside.HostWindow = ">=5.0.0"
+	_, err := m.Install(ctx, outside)
+	if !errors.Is(err, ErrHostIncompatible) || ErrorCode(err) != "ERR_HOST_INCOMPATIBLE" {
+		t.Fatalf("outside window: got %v (code %q), want ErrHostIncompatible/ERR_HOST_INCOMPATIBLE", err, ErrorCode(err))
+	}
+	mustState(t, m, "ext.outside", Absent)
+
+	bad := opts("ext.bad")
+	bad.HostWindow = ">=five"
+	_, err = m.Install(ctx, bad)
+	if !errors.Is(err, ErrInvalidManifest) || ErrorCode(err) != "ERR_MANIFEST_INVALID" {
+		t.Fatalf("malformed window: got %v (code %q), want ErrInvalidManifest/ERR_MANIFEST_INVALID", err, ErrorCode(err))
+	}
+	mustState(t, m, "ext.bad", Absent)
+
+	for _, hv := range []string{"", "dev"} {
+		m2 := NewManager(&MemoryStore{}, nil, Hooks{}, WithHostVersion(hv))
+		if _, err := m2.Install(ctx, outside); err != nil {
+			t.Fatalf("host version %q: %v (want the check skipped)", hv, err)
+		}
+	}
+}
+
 func TestManagerRefusesDependencyCycle(t *testing.T) {
 	ctx := context.Background()
 	m := NewManager(&MemoryStore{}, nil, Hooks{})
