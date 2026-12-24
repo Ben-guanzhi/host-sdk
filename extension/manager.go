@@ -97,11 +97,16 @@ func NewManager(store Store, broker *Broker, hooks Hooks) *Manager {
 // Lifecycle rejections (invalid transition, not enabled) are host-side only
 // and use ERR_INVALID_STATE.
 func ErrorCode(err error) string {
+	var merr *ManifestError
 	switch {
 	case err == nil:
 		return ""
 	case errors.Is(err, ErrNotPermitted):
 		return "ERR_NOT_PERMITTED"
+	case errors.As(err, &merr), errors.Is(err, ErrInvalidManifest):
+		// PROTOCOL-v3 §1: a manifest that fails schema validation or names a
+		// refused runtime is ERR_MANIFEST_INVALID, never ERR_INTERNAL.
+		return "ERR_MANIFEST_INVALID"
 	case errors.Is(err, ErrBusy), errors.Is(err, ErrActiveConnections), errors.Is(err, ErrInUse):
 		return "ERR_BUSY"
 	case errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrNotEnabled):

@@ -104,3 +104,27 @@ func TestLoadManifestRefusesWasm(t *testing.T) {
 		t.Fatalf("err = %v, want a ManifestError at spec.runtime", err)
 	}
 }
+
+// A manifest the loader rejects maps to ERR_MANIFEST_INVALID (PROTOCOL-v3 §1),
+// whether the failure is a schema violation, a refused runtime or bad JSON.
+func TestErrorCodeMapsManifestLoaderErrors(t *testing.T) {
+	wasm := strings.Replace(validManifest, `"kind": "extension"`, `"kind": "plugin"`, 1)
+	wasm = strings.Replace(wasm, `"runtime": "inproc"`, `"runtime": "wasm"`, 1)
+	schemaBad := strings.Replace(validManifest, "net:db", "net:admin", 1)
+	for name, doc := range map[string]string{
+		"not json":     `{`,
+		"schema":       schemaBad,
+		"wasm runtime": wasm,
+	} {
+		_, err := LoadManifest([]byte(doc))
+		if err == nil {
+			t.Fatalf("%s: LoadManifest accepted, want error", name)
+		}
+		if got := ErrorCode(err); got != "ERR_MANIFEST_INVALID" {
+			t.Errorf("%s: ErrorCode(%v) = %q, want ERR_MANIFEST_INVALID", name, err, got)
+		}
+	}
+	if got := ErrorCode(ErrNoID); got != "ERR_MANIFEST_INVALID" {
+		t.Errorf("ErrorCode(ErrNoID) = %q, want ERR_MANIFEST_INVALID", got)
+	}
+}
