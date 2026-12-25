@@ -109,9 +109,17 @@ func TestSinkValidation(t *testing.T) {
 	inner := NewMemorySink()
 	sink := NewSink(inner, 10)
 
-	evt := EventRecord{Source: "query", Category: CategoryExecute, Outcome: OutcomeSuccess} // missing timestamp and actor
+	evt := EventRecord{Source: "query", Category: CategoryExecute, Outcome: OutcomeSuccess} // missing actor
 	if err := sink.Emit(evt); err == nil {
 		t.Error("expected error for invalid event")
+	}
+	// Timestamp is auto-filled before validation, so the record is stored with one.
+	evt.Actor = "user"
+	if err := sink.Emit(evt); err != nil {
+		t.Fatalf("Emit with auto-filled timestamp: %v", err)
+	}
+	if got := inner.Events()[0].Timestamp; got == "" {
+		t.Error("expected auto-filled timestamp")
 	}
 }
 

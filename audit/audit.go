@@ -104,11 +104,13 @@ func NewSink(sink EventSink, maxEvents int) *Sink {
 
 // Emit validates and records the event, enforcing the size cap.
 func (s *Sink) Emit(evt EventRecord) error {
-	if err := s.validator.Validate(evt); err != nil {
-		return err
-	}
+	// Fill the wall-clock timestamp before validating: the schema requires it,
+	// and callers should not have to supply one for every emission.
 	if evt.Timestamp == "" {
 		evt.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if err := s.validator.Validate(evt); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
