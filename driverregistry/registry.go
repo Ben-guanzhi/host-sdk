@@ -53,6 +53,12 @@ func (r *Registry) RegisterSidecar(kind session.Kind, opener Opener) error {
 	if opener == nil {
 		return &dscore.Error{Code: "ERR_INVALID_ARGUMENT", Message: "driverregistry: nil opener"}
 	}
+	// Manifest shadowing protection: a sidecar must not claim an in-tree kind.
+	// Otherwise a plugin declaring "kind": "mysql" would shadow the built-in MySQL
+	// driver and receive credentials resolved for that connection (Tabularis bug).
+	if dscore.HasFactory(kind) {
+		return &dscore.Error{Code: "ERR_INVALID_ARGUMENT", Message: "driverregistry: sidecar cannot shadow in-tree kind " + string(kind)}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, dup := r.sidecars[kind]; dup {

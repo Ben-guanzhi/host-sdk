@@ -28,14 +28,19 @@ func TestResolvePrefersInTree(t *testing.T) {
 	t.Cleanup(func() { _ = dscore.UnregisterFactory(kind) })
 
 	r := New()
+
+	// Sidecar registration for an in-tree kind must be rejected (manifest
+	// shadowing protection).
 	called := false
 	err := r.RegisterSidecar(session.Kind(kind), func(context.Context, dscore.ConnSpec, dscore.PoolConfig) (dscore.Driver, error) {
 		called = true
 		return &fakeDriver{kind: kind}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		t.Fatal("expected sidecar registration for in-tree kind to be rejected")
 	}
+
+	// Resolve must use the in-tree factory.
 	drv, src, err := r.Resolve(context.Background(), dscore.ConnSpec{Kind: kind}, dscore.PoolConfig{})
 	if err != nil {
 		t.Fatal(err)
