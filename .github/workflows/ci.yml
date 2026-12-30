@@ -40,8 +40,9 @@ jobs:
       # workspace file on the runner would hide a stale go.mod/go.sum (the
       # host-sdk v1.4.0 force-move left two consumers stale for exactly that
       # reason, invisible until someone built outside a workspace).
+      # workspace-spec 是 sibling checkout，不是本仓文件；只检查本仓 tracked .go。
       - name: gofmt
-        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+        run: test -z "$(gofmt -l $(git ls-files -- '*.go'))" || { gofmt -l $(git ls-files -- '*.go'); exit 1; }
 
       - name: go vet
         env:
