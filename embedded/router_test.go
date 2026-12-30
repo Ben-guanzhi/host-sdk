@@ -175,8 +175,8 @@ func TestFallbackInTreeWinsOverRegisteredSidecar(t *testing.T) {
 	if err := r.RegisterSidecar(kind, func(context.Context, dscore.ConnSpec, dscore.PoolConfig) (dscore.Driver, error) {
 		called = true
 		return &fakeDriver{kind: kind}, nil
-	}); err != nil {
-		t.Fatal(err)
+	}); err == nil {
+		t.Fatal("sidecar registration for an in-tree kind must be rejected (manifest shadowing)")
 	}
 	route, err := r.Select(context.Background(), kind)
 	if err != nil {
