@@ -2,7 +2,6 @@ package audit
 
 import (
 	"testing"
-
 )
 
 func TestValidator(t *testing.T) {
@@ -122,5 +121,3 @@ func TestSinkValidation(t *testing.T) {
 		t.Error("expected auto-filled timestamp")
 	}
 }
-
-

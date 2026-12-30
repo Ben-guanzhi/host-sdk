@@ -132,17 +132,17 @@ func TestVerificationStates(t *testing.T) {
 	m := DefaultMatrix()
 
 	expected := map[dscore.DatabaseKind]Verification{
-		dscore.KindSQLite: VerificationVerified,
-		dscore.KindPostgres: VerificationVerified,
-		dscore.KindMySQL: VerificationVerified,
-		dscore.KindMSSQL: VerificationVerified,
-		dscore.KindOracle: VerificationVerified,
-		dscore.KindRedis: VerificationUnknown,
-		dscore.KindDM: VerificationUnknown,
+		dscore.KindSQLite:     VerificationVerified,
+		dscore.KindPostgres:   VerificationVerified,
+		dscore.KindMySQL:      VerificationVerified,
+		dscore.KindMSSQL:      VerificationVerified,
+		dscore.KindOracle:     VerificationVerified,
+		dscore.KindRedis:      VerificationUnknown,
+		dscore.KindDM:         VerificationUnknown,
 		dscore.KindClickHouse: VerificationUnknown,
-		dscore.KindDuckDB: VerificationUnknown,
-		dscore.KindTrino: VerificationUnknown,
-		dscore.KindMongo: VerificationUnknown,
+		dscore.KindDuckDB:     VerificationUnknown,
+		dscore.KindTrino:      VerificationUnknown,
+		dscore.KindMongo:      VerificationUnknown,
 	}
 	for kind, want := range expected {
 		if got := m.VerificationOf(kind); got != want {
@@ -153,4 +153,3 @@ func TestVerificationStates(t *testing.T) {
 		t.Errorf("unknown engine = %q, want unknown", got)
 	}
 }
-

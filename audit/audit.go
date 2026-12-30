@@ -20,15 +20,15 @@ import (
 
 // EventRecord is one observable event. Fields match audit-event.schema.json.
 type EventRecord struct {
-	Timestamp     string            `json:"timestamp"`
-	Actor         string            `json:"actor"`
-	Source        string            `json:"source"`
-	Category      string            `json:"category"`
-	Outcome       string            `json:"outcome"`
-	Target        map[string]any    `json:"target,omitempty"`
-	Details       map[string]any    `json:"details,omitempty"`
-	CorrelationID string            `json:"correlationId,omitempty"`
-	SessionID     string            `json:"sessionId,omitempty"`
+	Timestamp     string         `json:"timestamp"`
+	Actor         string         `json:"actor"`
+	Source        string         `json:"source"`
+	Category      string         `json:"category"`
+	Outcome       string         `json:"outcome"`
+	Target        map[string]any `json:"target,omitempty"`
+	Details       map[string]any `json:"details,omitempty"`
+	CorrelationID string         `json:"correlationId,omitempty"`
+	SessionID     string         `json:"sessionId,omitempty"`
 }
 
 // Outcome values emitted by domain code.
@@ -127,7 +127,7 @@ func (s *Sink) Emit(evt EventRecord) error {
 
 // MemorySink stores events in memory for tests and in-process consumers.
 type MemorySink struct {
-	mu    sync.Mutex
+	mu     sync.Mutex
 	events []EventRecord
 }
 
