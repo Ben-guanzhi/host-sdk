@@ -289,24 +289,24 @@ func (s *Set) retireLocked(database string, db *sql.DB) {
 		return
 	}
 	// Fence: no new idle connections and no connection survives a single use.
-	// Closing immediately could land inside a statement still reading from the
-	// pool, so drain first with a bounded wait.
+	// After fencing, DB.Close is event-driven rather than polled: database/sql
+	// closes each connection as it is released (DB.Close "prevents new queries
+	// from starting; waits for all queries that have started processing on the
+	// server to finish"), so an in-flight statement finishes normally and its
+	// connection closes on release — the release IS the drain event. No 200ms
+	// Sleep polling, no background goroutine, no CloseGrace timer is needed
+	// for the no-Sink path; the Sink path (products) owns its own grace.
 	db.SetConnMaxLifetime(time.Nanosecond)
 	db.SetMaxIdleConns(0)
-	go closeWhenIdle(database, db)
+	closeFenced(database, db)
 }
 
-// closeWhenIdle waits for the pool to drain, then closes it. Giving up after
-// CloseGrace bounds the memory a stalled statement can hold; past that the pool
-// is closed anyway.
-func closeWhenIdle(name string, db *sql.DB) {
-	deadline := time.Now().Add(CloseGrace)
-	for time.Now().Before(deadline) {
-		if db.Stats().InUse == 0 {
-			break
-		}
-		time.Sleep(closeTick)
-	}
+// closeFenced closes a fenced pool. Event-driven: database/sql closes each
+// connection as it is released, so the in-flight statements finish normally
+// and their connections close on release (DB.Close docs). CloseGrace no
+// longer caps a Sleep loop here; products needing a stricter bound own it
+// through their Sink.
+func closeFenced(name string, db *sql.DB) {
 	if err := db.Close(); err != nil {
 		log.Printf("pool: close evicted pool %q: %v", name, err)
 	}

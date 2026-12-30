@@ -43,12 +43,37 @@ type ConnectionSpec struct {
 	Options     map[string]string `json:"options,omitempty"`
 }
 
+// ExecutionOrigin mirrors the L0 enum workspace-spec/proto/session.proto
+// (ExecutionOrigin): WHO initiated a statement. The wire literals ("user",
+// "app") are pinned by workspace-spec/conformance/execution-origin.json.
+// host-sdk pins a released spec module, so the shape is mirrored here as plain
+// strings — the same pattern as Kind's kernel alias — and must stay
+// byte-identical with the L0 schema enum in
+// workspace-spec/schema/session.schema.json.
+type ExecutionOrigin string
+
+const (
+	// OriginUnspecified is the zero value: unattributed execution; it must
+	// never be logged as OriginUser or OriginApp.
+	OriginUnspecified ExecutionOrigin = ""
+	// OriginUser is an interactive human-initiated statement.
+	OriginUser ExecutionOrigin = "user"
+	// OriginApp is product/agent-generated work (metadata, automation, MCP).
+	OriginApp ExecutionOrigin = "app"
+)
+
 // Handle identifies one live session on one database/schema.
 type Handle struct {
 	ID           string `json:"id"`
 	ConnectionID string `json:"connectionId"`
 	Database     string `json:"database"`
 	Schema       string `json:"schema"`
+	// Execution provenance of statements run on this session (P4, mirrors L0
+	// SessionHandle origin/purpose/log_query). Zero values reproduce the
+	// pre-P4 shape: origin unset, purpose empty, history logging off.
+	Origin   ExecutionOrigin `json:"origin,omitempty"`
+	Purpose  string          `json:"purpose,omitempty"`
+	LogQuery bool            `json:"logQuery,omitempty"`
 }
 
 // Manager is the surface every product host consumes. A rendering shell may

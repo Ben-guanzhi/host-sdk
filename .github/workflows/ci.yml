@@ -23,6 +23,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # capabilities_l0_test.go 对拍 L0 engine-capabilities 样例，需要
+      # workspace-spec checkout 作为 sibling 目录。
+      - uses: actions/checkout@v4
+        with:
+          repository: Ben-guanzhi/workspace-spec
+          path: workspace-spec
 
       - uses: actions/setup-go@v5
         with:
